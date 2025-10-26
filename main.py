@@ -1,123 +1,114 @@
-import sys, os
-from search import find_path, compute_distance_matrix
-from runes import allocate_runes_greedy
-from viz import animate_agent, TILE_SIZE
-from math import inf
+import sys
 import time
+import itertools
 
-MAP_FILE = 'mapa_t1_instancia.txt'
-
-EVENT_DIFFICULTY = {
-    '1': 55, '2': 60, '3': 65, '4': 70, '5': 75,
-    '6': 90, '7': 95, '8': 120, '9': 125, '0': 130,
-    'B': 135, 'C': 150, 'D': 150, 'E': 155, 'G': 160, 'H': 170, 'J': 180
-}
-
-RUNE_DATA = {
-    "Godrick": {"power": 1.6, "uses": 5},
-    "Radahn":  {"power": 1.4, "uses": 5},
-    "Morgott": {"power": 1.3, "uses": 5},
-    "Malenia": {"power": 1.2, "uses": 5},
-    "Rykard":  {"power": 1.0, "uses": 5},
-}
-
-# Ordem fixa de eventos
-GOALS = [['1'], ['2'], ['3'], ['4'], ['5'], ['6'], ['7'], ['8'], ['9'],
-         ['B'], ['C'], ['D'], ['E'], ['G'], ['H'], ['J']]
-
-def load_map(filepath):
-    with open(filepath, 'r', encoding='utf-8') as f:
-        data = [list(line.rstrip('\n')) for line in f]
-    return data
-
-def find_all_coords(map_data, chars):
-    coords = {}
-    upper_chars = {c.upper() for c in chars}
-    for y, row in enumerate(map_data):
-        for x, cell in enumerate(row):
-            if cell in chars:
-                coords[cell] = (y, x)
-            elif cell.upper() in upper_chars and cell.upper() in chars:
-                coords[cell.upper()] = (y, x)
-    return coords
-
-def build_full_path_segments(map_data, poi_coords, order):
-    full_coords = []
-    total_travel_cost = 0.0
-    for i in range(len(order)-1):
-        a, b = order[i], order[i+1]
-        path, cost = find_path(map_data, poi_coords[a], poi_coords[b])
-        if path is None:
-            print(f"Aviso: sem caminho entre {a} -> {b}")
-            continue
-        if full_coords and path and full_coords[-1] == path[0]:
-            full_coords.extend(path[1:])
-        else:
-            full_coords.extend(path)
-        total_travel_cost += cost
-    return full_coords, total_travel_cost
+# Importações dos módulos locais
+import config
+from utils import load_map, find_all_coords
+from astar import AStarPathfinder
+from route_optimizer_sa import otimizar_rota_recozimento_simulado
+from rune_optimizer_ga import (
+    otimizar_runas_ag_multiplas, 
+    gerar_relatorio_eventos_multiplos
+)
+from visualization import executar_visualizacao
 
 def main():
-    if not os.path.exists(MAP_FILE):
-        print(f"Arquivo de mapa '{MAP_FILE}' não encontrado.")
-        return
-
-    map_data = load_map(MAP_FILE)
-    poi_list = ['I', 'Z'] + [g[0] for g in GOALS]
-    poi_coords = find_all_coords(map_data, poi_list)
-
+    print("--- INICIANDO SETUP (Passos 1 e 2) ---")
+    
+    # 1. Carregar Mapa e Pontos de Interesse (POIs)
+    world_map = load_map(config.MAP_FILE)
+    if not world_map: 
+        sys.exit()
+        
+    pathfinder = AStarPathfinder(world_map)
+    points_of_interest = ['I', 'Z'] + config.EVENT_CHARS
+    poi_coords = find_all_coords(world_map, points_of_interest)
+    
     if 'I' not in poi_coords or 'Z' not in poi_coords:
-        print("Origem (I) ou destino (Z) não encontrados no mapa.")
-        return
+        print("\nERRO: Ponto de início 'I' ou destino 'Z' não encontrado no mapa.")
+        sys.exit()
 
-    # Cria a ordem completa de visita
-    order = ['I'] + [g[0] for g in GOALS if g[0] in poi_coords] + ['Z']
+    # 2. Calcular Matriz de Distâncias A*
+    distance_matrix = {char: {} for char in poi_coords}
+    print(f"Calculando rotas A* entre {len(poi_coords)} pontos...")
+    start_time = time.time()
+    all_pairs = list(itertools.combinations(poi_coords.keys(), 2))
+    
+    full_path_segments = {} # Armazena os caminhos A* para visualização
 
-    print("Ordem fixa de eventos definida:")
-    print(" -> ".join(order))
+    for i, (start, end) in enumerate(all_pairs):
+        path_coords, cost = pathfinder.find_path(poi_coords[start], poi_coords[end])
+        distance_matrix[start][end] = cost
+        distance_matrix[end][start] = cost
+        full_path_segments[(start, end)] = path_coords
+        full_path_segments[(end, start)] = path_coords[::-1] if path_coords else None
+        print(f"  Calculando rota {i+1}/{len(all_pairs)}...", end='\r')
 
-    # Calcula o caminho total na ordem fixa
-    print("\nCalculando caminhos com A*...")
-    full_coords, travel_cost = build_full_path_segments(map_data, poi_coords, order)
+    print(f"\nMatriz de distâncias calculada em {time.time() - start_time:.2f}s.\n")
 
-    # Calcula tempo total dos eventos com as runas
-    event_order = [g[0] for g in GOALS if g[0] in EVENT_DIFFICULTY]
-    event_time, event_allocations, runes_remaining = allocate_runes_greedy(event_order, EVENT_DIFFICULTY, RUNE_DATA)
-    total_time = travel_cost + event_time
+    # 3. Otimizar Rota (SA)
+    print(f"--- INICIANDO PASSO 3: Otimizando Rota (SA, {config.SA_ITERATIONS} iterações) ---")
+    start_time_sa = time.time()
+    final_path_sequence, travel_cost = otimizar_rota_recozimento_simulado(
+        distance_matrix, config.EVENT_CHARS, 'I', 'Z'
+    )
+    end_time_sa = time.time()
+    print(f"Otimização da Rota (SA) concluída em {end_time_sa - start_time_sa:.2f}s.\n")
 
-    print(f"\nCusto deslocamento: {travel_cost:.2f} min")
-    print(f"Tempo eventos: {event_time:.2f} min")
-    print(f"Tempo total estimado: {total_time:.2f} min\n")
+    # 4. Otimizar Uso de Runas (AG)
+    print(f"--- INICIANDO PASSO 4: Otimizando Runas (AG - 1 a 5 runas, {config.GA_GENERATIONS} gerações) ---")
+    start_time_ga = time.time()
+    best_strategy, event_cost = otimizar_runas_ag_multiplas(
+        final_path_sequence, config.EVENT_DIFFICULTY
+    )
+    end_time_ga = time.time()
+    print(f"Otimização do AG concluída em {end_time_ga - start_time_ga:.2f}s.\n")
 
-    # Visualização animada em tempo real
-    rows, cols = len(map_data), len(map_data[0])
-    screen_size = (cols * TILE_SIZE, rows * TILE_SIZE)
-    print("Iniciando visualização em tempo real...\n")
+    # 5. Gerar Relatório Final
+    event_cost_check, event_details = gerar_relatorio_eventos_multiplos(
+        best_strategy, final_path_sequence, config.EVENT_DIFFICULTY
+    )
+    total_final_cost = travel_cost + event_cost if event_cost != float('inf') else float('inf')
 
-    # Mostra detalhes de cada evento em tempo real
-    for ev in event_order:
-        info = event_allocations.get(ev)
-        if not info:
-            continue
-        print(f"🗺️  Evento {ev} iniciado...")
-        time.sleep(0.5)
+    print("="*60)
+    print("                     RELATÓRIO FINAL DA JORNADA")
+    print("="*60)
+    print("\n[ ROTA OTIMIZADA (Recozimento Simulado) ]")
+    print(" -> ".join(final_path_sequence))
+    print("\n[ RESUMO DOS CUSTOS (Com Otimização Dupla: SA + AG Múltiplas Runas) ]")
+    print(f"Custo de Viagem Total .....: {travel_cost:.2f} minutos")
+    print(f"Custo em Eventos Total ....: {event_cost:.2f} minutos")
+    print("--------------------------------------------------")
+    print(f"CUSTO FINAL TOTAL .........: {total_final_cost:.2f} minutos")
+    print("\n[ DETALHAMENTO DO USO DE RUNAS (Estratégia do AG - 1 a 5 runas) ]")
+    print("-" * 80)
+    print(f"{'Evento':<8} | {'Dificuldade':<12} | {'Runas Usadas':<35} | {'Poder Total':<11} | {'Tempo Gasto':<15}")
+    print("-" * 80)
+    
+    if event_details and total_final_cost != float('inf'):
+        for detail in event_details:
+            # Ajustei o espaçamento de 'Runas Usadas' para <35 para caber mais runas
+            print(f"{detail['event']:<8} | {detail['difficulty']:<12} | {detail['rune_used']:<35} | {detail['rune_power']:<11.2f} | {detail['time_spent']:<15.2f}")
+    else:
+        print(" Nenhuma estratégia de runas válida foi encontrada ou erro ocorreu.")
+    print("-" * 80)
 
-        # Mostra runas usadas neste evento
-        print(f"  Runas usadas: {', '.join(info['alloc'])}")
-        print(f"  Dificuldade: {EVENT_DIFFICULTY[ev]} | Tempo gasto: {info['time']:.2f} min")
+    # 6. Preparar dados e executar visualização
+    full_path_for_viz = []
+    for i in range(len(final_path_sequence) - 1):
+        start_node, end_node = final_path_sequence[i], final_path_sequence[i+1]
+        segment = full_path_segments.get((start_node, end_node))
+        if segment:
+            # Não adiciona o último ponto do segmento, pois será o primeiro do próximo
+            full_path_for_viz.extend(segment[:-1])
+    
+    # Adiciona o último ponto da jornada
+    last_node = final_path_sequence[-1]
+    if poi_coords.get(last_node):
+        full_path_for_viz.append(poi_coords[last_node])
 
-        # Mostra runas restantes
-        print("-- Runas restantes após o evento:")
-        for rune, data in runes_remaining.items():
-            print(f"   {rune}: usos = {data['uses']}, poder = {data['power']}")
-
-        print("-" * 50)
-        time.sleep(0.5)
-
-    # Exibe o caminho final animado
-    animate_agent(None, map_data, full_coords, screen_size, travel_cost, event_time)
-
-    print("\n🏁 Jornada concluída com sucesso!")
+    executar_visualizacao(world_map, full_path_for_viz, poi_coords)
 
 if __name__ == "__main__":
     main()
